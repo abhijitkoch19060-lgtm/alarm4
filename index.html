@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Step-Alarm Pro</title>
+    <style>
+        :root {
+            --bg: #0f172a;
+            --accent: #0ea5e9;
+            --danger: #dc2626;
+            --success: #10b981;
+        }
+        * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+        body {
+            font-family: -apple-system, system-ui, sans-serif;
+            background-color: var(--bg);
+            color: white;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            margin: 0;
+            padding: 20px;
+            overflow: hidden;
+        }
+        .clock { 
+            font-size: 5rem; 
+            font-weight: 800; 
+            margin-bottom: 2rem; 
+            font-variant-numeric: tabular-nums;
+            text-shadow: 0 0 20px rgba(14, 165, 233, 0.3);
+        }
+        .setup-box { 
+            background: #1e293b; 
+            padding: 30px; 
+            border-radius: 30px; 
+            text-align: center; 
+            width: 100%;
+            max-width: 400px;
+            box-shadow: 0 20px 25px -5px rgb(0 0 0 / 0.1);
+        }
+        input[type="time"] {
+            background: #334155; border: 2px solid #475569; color: white; font-size: 2rem;
+            padding: 15px; border-radius: 15px; margin: 20px 0; width: 100%;
+            text-align: center; outline: none;
+        }
+        button {
+            background: var(--accent); border: none; padding: 20px;
+            border-radius: 15px; color: white; font-weight: bold; width: 100%;
+            font-size: 1.2rem; cursor: pointer; transition: transform 0.1s;
+        }
+        button:active { transform: scale(0.98); opacity: 0.9; }
+        
+        #cancelBtn { background: transparent; color: #94a3b8; margin-top: 15px; font-size: 0.9rem; }
+
+        .alarm-active {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: var(--danger); display: none;
+            flex-direction: column; align-items: center; justify-content: center;
+            z-index: 100; animation: pulse 1s infinite;
+        }
+        @keyframes pulse {
+            0% { background-color: #dc2626; }
+            50% { background-color: #991b1b; }
+            100% { background-color: #dc2626; }
+        }
+        .step-count { font-size: 8rem; font-weight: 900; line-height: 1; }
+        .hint { font-size: 1.5rem; font-weight: 600; margin-bottom: 10px; text-transform: uppercase; }
+        #status { margin-top: 15px; font-weight: 500; }
+    </style>
+</head>
+<body>
+
+    <div class="clock" id="liveClock">00:00</div>
+
+    <div class="setup-box" id="setupUI">
+        <p style="margin: 0; color: #94a3b8; text-transform: uppercase; letter-spacing: 1px;">Set Wake Up Time</p>
+        <input type="time" id="alarmTime" value="07:00">
+        <button id="startBtn">ACTIVATE ALARM</button>
+        <button id="cancelBtn" style="display: none;">Cancel Alarm</button>
+        <p id="status">Motion sensors ready</p>
+    </div>
+
+    <div id="alarmOverlay" class="alarm-active">
+        <p class="hint">WALK TO STOP</p>
+        <div class="step-count" id="stepDisplay">0</div>
+        <p style="font-size: 1.2rem;">Steps / 20</p>
+    </div>
+
+    <audio id="alarmSound" loop preload="auto">
+        <source src="https://cdn.pixabay.com/audio/2022/03/15/audio_7302485596.mp3" type="audio/mpeg">
+    </audio>
+
+    <script>
+        let alarmTime = null;
+        let isAlarmRinging = false;
+        let steps = 0;
+        let isStepReset = true;
+        let wakeLock = null;
+
+        const liveClock = document.getElementById('liveClock');
+        const alarmOverlay = document.getElementById('alarmOverlay');
+        const stepDisplay = document.getElementById('stepDisplay');
+        const alarmSound = document.getElementById('alarmSound');
+        const statusText = document.getElementById('status');
+        const cancelBtn = document.getElementById('cancelBtn');
+
+        // 1. Update Clock (Tabular format for mobile)
+        setInterval(() => {
+            const now = new Date();
+            const h = String(now.getHours()).padStart(2, '0');
+            const m = String(now.getMinutes()).padStart(2, '0');
+            const s = String(now.getSeconds()).padStart(2, '0');
+            liveClock.innerText = `${h}:${m}`;
+
+            const currentHM = `${h}:${m}`;
+            if (alarmTime === currentHM && !isAlarmRinging) {
+                triggerAlarm();
+            }
+        }, 1000);
+
+        // 2. Request Permissions and Activate
+        document.getElementById('startBtn').addEventListener('click', async () => {
+            alarmTime = document.getElementById('alarmTime').value;
+            if (!alarmTime) return;
+
+            // Request Motion Permission (iOS requirement)
+            if (typeof DeviceMotionEvent.requestPermission === 'function') {
+                const permission = await DeviceMotionEvent.requestPermission();
+                if (permission !== 'granted') {
+                    statusText.innerText = "Permission Denied";
+                    return;
+                }
+            }
+            
+            startMotionTracking();
+            
+            // Interaction required to allow audio auto-play later
+            alarmSound.play().then(() => {
+                alarmSound.pause();
+                alarmSound.currentTime = 0;
+            });
+
+            // Try to keep screen on (if supported)
+            try {
+                if ('wakeLock' in navigator) {
+                    wakeLock = await navigator.wakeLock.request('screen');
+                }
+            } catch (err) { console.log("WakeLock failed"); }
+
+            statusText.style.color = "var(--accent)";
+            statusText.innerText = `Alarm set for ${alarmTime}`;
+            cancelBtn.style.display = "block";
+            document.getElementById('startBtn').style.display = "none";
+        });
+
+        cancelBtn.addEventListener('click', () => {
+            alarmTime = null;
+            statusText.innerText = "Alarm cancelled";
+            statusText.style.color = "#94a3b8";
+            cancelBtn.style.display = "none";
+            document.getElementById('startBtn').style.display = "block";
+        });
+
+        function triggerAlarm() {
+            isAlarmRinging = true;
+            steps = 0;
+            stepDisplay.innerText = steps;
+            alarmOverlay.style.display = 'flex';
+            alarmSound.volume = 1.0; // Ensure max volume
+            alarmSound.play();
+            
+            // Vibrate on start
+            if (navigator.vibrate) navigator.vibrate([500, 200, 500]);
+        }
+
+        function startMotionTracking() {
+            window.addEventListener('devicemotion', (event) => {
+                if (!isAlarmRinging) return;
+
+                const acc = event.accelerationIncludingGravity;
+                if (!acc) return;
+
+                const magnitude = Math.sqrt(acc.x**2 + acc.y**2 + acc.z**2);
+                
+                // Step detection: 13 is a firm walking step
+                if (magnitude > 13 && isStepReset) {
+                    steps++;
+                    stepDisplay.innerText = steps;
+                    isStepReset = false; 
+
+                    // Haptic feedback for each step
+                    if (navigator.vibrate) navigator.vibrate(50);
+
+                    if (steps >= 20) {
+                        stopAlarm();
+                    }
+                }
+
+                if (magnitude < 11) {
+                    isStepReset = true;
+                }
+            });
+        }
+
+        function stopAlarm() {
+            isAlarmRinging = false;
+            alarmOverlay.style.display = 'none';
+            alarmSound.pause();
+            alarmTime = null;
+            
+            statusText.style.color = "var(--success)";
+            statusText.innerText = "Mission Accomplished!";
+            cancelBtn.style.display = "none";
+            document.getElementById('startBtn').style.display = "block";
+            
+            if (wakeLock) wakeLock.release();
+        }
+    </script>
+</body>
+</html>
